@@ -9,6 +9,7 @@ package com.dictor.hpe.injector
       public var componentName:String;
 
       private var _registered:Boolean = false;
+      private var _disposing:Boolean = false;
 
       public function BattleDisplayable()
       {
@@ -19,7 +20,7 @@ package com.dictor.hpe.injector
       {
          try
          {
-            if (!this.battlePage)
+            if (this._disposing || !this.battlePage)
                return;
 
             if (!this.battlePage.contains(this))
@@ -39,30 +40,55 @@ package com.dictor.hpe.injector
 
       public function finiBattle():void
       {
+         if (this._disposing) return;
+         var page:BaseBattlePage = this.battlePage;
+         var registered:Boolean = this._registered;
+         this._registered = false;
          try
          {
-            if (!this.battlePage)
-               return;
+            if (registered && page && page.isFlashComponentRegisteredS(this.componentName))
+               page.unregisterFlashComponentS(this.componentName);
+         }
+         catch (e:Error)
+         {
+            trace("[Spot] unregister error: " + e.message);
+         }
+         finally
+         {
+            this.detachFromPage();
+         }
+      }
 
-            if (this._registered && this.battlePage.isFlashComponentRegisteredS(this.componentName))
-               this.battlePage.unregisterFlashComponentS(this.componentName);
-
-            this._registered = false;
+      private function detachFromPage():void
+      {
+         try
+         {
             if (this.parent)
                this.parent.removeChild(this);
          }
          catch (e:Error)
          {
-            trace("[HpE] BattleDisplayable.finiBattle: " + e.message);
+            trace("[Spot] detach error: " + e.message);
          }
       }
 
       override protected function onDispose():void
       {
-         this.finiBattle();
-         this.battlePage = null;
-         this.componentName = null;
-         super.onDispose();
+         if (this._disposing) return;
+         this._disposing = true;
+         // The framework already owns unregistration during disposal.
+         // Unregistering here can recursively dispose the same component.
+         this._registered = false;
+         try
+         {
+            this.detachFromPage();
+         }
+         finally
+         {
+            this.battlePage = null;
+            this.componentName = null;
+            super.onDispose();
+         }
       }
    }
 }
