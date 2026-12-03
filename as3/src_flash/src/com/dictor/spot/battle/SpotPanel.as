@@ -16,6 +16,7 @@ package com.dictor.spot.battle {
         private var align:int = 1;
         private var colorblind:Boolean = false;
         private var active:Boolean = true;
+        private var _spotDisposing:Boolean = false;
 
         public function SpotPanel() {
             super();
@@ -83,11 +84,12 @@ package com.dictor.spot.battle {
             text.visible = Boolean(member(item, "visible"));
         }
         public function as_setState(id:int, state:int):void {
-            if (id <= 0) return;
+            if (_spotDisposing || id <= 0) return;
             states[id] = state;
             redraw(id);
         }
         public function as_setSettings(styleValue:int, alignValue:int, xOffset:int, cb:Boolean):void {
+            if (_spotDisposing) return;
             style = Math.max(0, Math.min(2, styleValue));
             align = alignValue == 0 ? 0 : 1;
             offset = Math.max(-150, Math.min(150, xOffset));
@@ -95,22 +97,35 @@ package com.dictor.spot.battle {
             as_refreshAll();
         }
         public function as_setVisibility(value:Boolean):void {
+            if (_spotDisposing) return;
             active = value;
             as_refreshAll();
         }
         public function as_refreshAll():void {
+            if (_spotDisposing) return;
             for (var key:* in states) redraw(int(key));
         }
         public function as_clear():void {
-            for each (var text:TextField in rows) {
-                if (text && text.parent) text.parent.removeChild(text);
-            }
+            var oldRows:Dictionary = rows;
             rows = new Dictionary();
             states = new Dictionary();
+            for each (var text:TextField in oldRows) {
+                try {
+                    if (text && text.parent) text.parent.removeChild(text);
+                } catch (e:Error) {
+                    trace("[SpotPanel] remove row: " + e.message);
+                }
+            }
         }
         override protected function onDispose():void {
-            as_clear();
-            super.onDispose();
+            if (_spotDisposing) return;
+            _spotDisposing = true;
+            active = false;
+            try {
+                as_clear();
+            } finally {
+                super.onDispose();
+            }
         }
     }
 }
