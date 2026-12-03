@@ -24,14 +24,19 @@ class SpotMeta(BaseDAAPIComponent):
         g_bridge.component = self
         g_bridge.requested = True
         LOG.info('INQ SPOT AS3 component populated')
-        if g_bridge.onReady is not None:
-            g_bridge.onReady()
+        try:
+            if g_bridge.onReady is not None:
+                g_bridge.onReady()
+        except Exception:
+            LOG.exception('INQ SPOT ready callback failed')
 
     def _dispose(self):
-        if g_bridge.component is self:
-            g_bridge.component = None
-        g_bridge.requested = False
-        super(SpotMeta, self)._dispose()
+        try:
+            if g_bridge.component is self:
+                g_bridge.component = None
+                g_bridge.requested = False
+        finally:
+            super(SpotMeta, self)._dispose()
 
     def flashLogS(self, *values):
         LOG.warning('Flash: %r', values)
@@ -80,10 +85,13 @@ class Bridge(object):
             LOG.exception('Cannot load INQ SPOT AS3 view')
 
     def send(self, name, *args):
-        if self.component is None:
+        component = self.component
+        if component is None:
             return False
         try:
-            getattr(self.component, name)(*args)
+            if not component._isDAAPIInited():
+                return False
+            getattr(component, name)(*args)
             return True
         except Exception:
             LOG.exception('Flash bridge call failed: %s', name)
@@ -106,9 +114,11 @@ def initialize():
     LOG.info('INQ SPOT AS3 bridge initialized')
 
 def finalize():
-    if g_bridge.registered:
-        g_eventBus.removeListener(events.ComponentEvent.COMPONENT_REGISTERED,
-            g_bridge.onComponentRegistered, scope=EVENT_BUS_SCOPE.GLOBAL)
+    try:
+        if g_bridge.registered:
+            g_eventBus.removeListener(events.ComponentEvent.COMPONENT_REGISTERED,
+                g_bridge.onComponentRegistered, scope=EVENT_BUS_SCOPE.GLOBAL)
+    finally:
         g_bridge.registered = False
-    g_bridge.component = None
-    g_bridge.requested = False
+        g_bridge.component = None
+        g_bridge.requested = False
