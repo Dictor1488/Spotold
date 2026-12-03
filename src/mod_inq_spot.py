@@ -89,14 +89,15 @@ class Controller(object):
             g_bridge.send('as_setStateS', victimID, 4)
 
     def stop(self):
-        if self.arena is not None:
+        self.active = False
+        arena = self.arena
+        self.arena = None
+        self.states = {}
+        if arena is not None:
             try:
-                self.arena.onVehicleKilled -= self.killed
+                arena.onVehicleKilled -= self.killed
             except Exception:
                 LOG.exception('Could not unsubscribe onVehicleKilled')
-        self.arena = None
-        self.active = False
-        self.states = {}
         g_bridge.send('as_clearS')
 
 g_controller = Controller()
@@ -115,11 +116,17 @@ def _start(old, avatar, *args, **kwargs):
         g_controller.start()
     except Exception:
         LOG.exception('start failed')
+        g_controller.stop()
     return result
 
 def _stop(old, avatar, *args, **kwargs):
-    g_controller.stop()
-    return old(avatar, *args, **kwargs)
+    try:
+        g_controller.stop()
+    except Exception:
+        LOG.exception('stop failed')
+    finally:
+        result = old(avatar, *args, **kwargs)
+    return result
 
 def _aoi(old, obj, entry, in_aoi):
     result = old(obj, entry, in_aoi)
