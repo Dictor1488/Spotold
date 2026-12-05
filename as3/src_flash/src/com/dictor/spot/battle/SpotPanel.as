@@ -10,6 +10,7 @@ package com.dictor.spot.battle {
     public class SpotPanel extends BattleDisplayable {
         private var states:Dictionary = new Dictionary();
         private var rows:Dictionary = new Dictionary();
+        private var renderedIcons:Dictionary = new Dictionary();
         private var icons:Array = ["missing", "detected", "undetected", ""];
         private var style:int = 1;
         private var offset:int = 0;
@@ -17,92 +18,44 @@ package com.dictor.spot.battle {
         private var colorblind:Boolean = false;
         private var active:Boolean = true;
         private var _spotDisposing:Boolean = false;
-        private var observedPanel:DisplayObject;
-        private var deferredFrames:int = 0;
-        private var deferredRetries:int = 0;
-        private var anchorWarningLogged:Boolean = false;
+        private var syncing:Boolean = false;
+        private var layoutWarningLogged:Boolean = false;
 
         public function SpotPanel() {
             super();
             name = "inqSpotPanel";
         }
+
         private function member(o:*, key:String):* {
             try { return o ? o[key] : null; } catch (e:Error) { return null; }
         }
+
+        private function getList():* {
+            var panel:* = member(battlePage, "playersPanel");
+            if (!panel) panel = member(battlePage, "epicRandomPlayersPanel");
+            return member(panel, "listRight");
+        }
+
         private function getHolder(list:*, id:int):* {
             if (!list) return null;
-            try { return list.getHolderByVehicleID(id); } catch (e:Error) {}
+            var holder:* = null;
+            try { holder = list.getHolderByVehicleID(id); } catch (e:Error) {}
+            if (holder) return holder;
             try { return list.getHolderByVehicleId(id); } catch (e2:Error) {}
             return null;
         }
-        private function getPanel():DisplayObject {
-            var panel:* = member(battlePage, "playersPanel");
-            if (!panel) panel = member(battlePage, "epicRandomPlayersPanel");
-            return panel as DisplayObject;
-        }
-        private function observePanel():void {
-            var panel:DisplayObject = getPanel();
-            if (panel == observedPanel) return;
-            unobservePanel();
-            observedPanel = panel;
-            if (!observedPanel) return;
-            observedPanel.addEventListener("stateChanged", onPanelLayout, false, 0, true);
-            observedPanel.addEventListener("onItemsCountChange", onPanelLayout, false, 0, true);
-            observedPanel.addEventListener(Event.CHANGE, onPanelLayout, false, 0, true);
-        }
-        private function unobservePanel():void {
-            if (!observedPanel) return;
-            observedPanel.removeEventListener("stateChanged", onPanelLayout);
-            observedPanel.removeEventListener("onItemsCountChange", onPanelLayout);
-            observedPanel.removeEventListener(Event.CHANGE, onPanelLayout);
-            observedPanel = null;
-        }
-        private function onPanelLayout(event:Event):void {
-            queueRefresh();
-        }
-        private function queueRefresh():void {
-            if (_spotDisposing || !active || deferredFrames > 0) return;
-            // Coalesce layout notifications and let the stock renderer finish drawing.
-            // This listener is temporary, never a continuous frame or timer loop.
-            deferredFrames = 2;
-            deferredRetries = 3;
-            addEventListener(Event.ENTER_FRAME, onDeferredRefresh);
-        }
-        private function cancelRefresh():void {
-            removeEventListener(Event.ENTER_FRAME, onDeferredRefresh);
-            deferredFrames = 0;
-            deferredRetries = 0;
-        }
-        private function onDeferredRefresh(event:Event):void {
-            if (_spotDisposing || !active) {
-                cancelRefresh();
-                return;
-            }
-            if (--deferredFrames > 0) return;
-            removeEventListener(Event.ENTER_FRAME, onDeferredRefresh);
-            var complete:Boolean = refreshRows();
-            // A holder/anchor may not yet exist during initial panel construction.
-            // Retry only a bounded number of frames, then wait for another real event.
-            if (!complete && deferredRetries > 0) {
-                --deferredRetries;
-                deferredFrames = 1;
-                addEventListener(Event.ENTER_FRAME, onDeferredRefresh);
-            } else {
-                cancelRefresh();
-            }
-        }
-        private function getItem(id:int):* {
-            var panel:* = getPanel();
-            if (!panel) return null;
-            var holder:* = getHolder(member(panel, "listRight"), id);
+
+        private function getItem(list:*, id:int):DisplayObjectContainer {
+            var holder:* = getHolder(list, id);
             if (!holder) return null;
             var item:* = null;
             try { item = holder.getListItem(); } catch (e:Error) {}
-            if (item) return item;
-            item = member(holder, "_listItem");
-            return item ? item : member(holder, "listItem");
+            if (!item) item = member(holder, "_listItem");
+            if (!item) item = member(holder, "listItem");
+            return item as DisplayObjectContainer;
         }
-        private function ensure(id:int, item:*):TextField {
+
+        private function ensure(id:int, container:DisplayObjectContainer):TextField {
             var text:TextField = rows[id] as TextField;
             if (!text) {
                 text = new TextField();
@@ -115,56 +68,117 @@ package com.dictor.spot.battle {
                 text.visible = false;
                 rows[id] = text;
             }
-            if (item is DisplayObjectContainer && text.parent != item) {
+            if (text.parent != container) {
+                text.visible = false;
                 if (text.parent) text.parent.removeChild(text);
-                DisplayObjectContainer(item).addChild(text);
+                container.addChild(text);
             }
             return text;
         }
-        private function redraw(id:int):Boolean {
-            var state:* = states[id];
+
+        private function hide(id:int):void {
             var text:TextField = rows[id] as TextField;
-            var index:int = int(state);
+            if (text && text.visible) text.visible = false;
+        }
+
+        private function redraw(id:int, list:*):void {
+            var index:int = int(states[id]);
             var icon:String = index >= 1 && index <= 4 ? String(icons[index-1]) : "";
             if (index == 3 && colorblind) icon = "colorblind";
-            if (state == null || !active || index == 4 || icon == "") {
-                if (text) text.visible = false;
-                return true;
+            if (!active || index == 4 || icon == "") {
+                hide(id);
+                return;
             }
-            var container:DisplayObjectContainer = getItem(id) as DisplayObjectContainer;
+
+            var container:DisplayObjectContainer = getItem(list, id);
             var anchor:DisplayObject = member(container, "vehicleIcon") as DisplayObject;
-            // Never use vehicleTF or an arbitrary origin for an icon-based offset.
+            // Never use a text field or zero as a substitute anchor.
             if (!container || !anchor || !anchor.parent || !container.contains(anchor) ||
                 !container.stage) {
-                if (text) text.visible = false;
-                if (container && !anchor && !anchorWarningLogged) {
-                    anchorWarningLogged = true;
-                    trace("[SpotPanel] vehicleIcon unavailable; marker hidden until layout is ready. vehicleID=" + id);
+                hide(id);
+                if (container && !anchor && !layoutWarningLogged) {
+                    layoutWarningLogged = true;
+                    trace("[SpotPanel] vehicleIcon unavailable; waiting for row layout, vehicleID=" + id);
                 }
-                return false;
+                return;
             }
-            // Keep the existing offsets in row-local coordinates.
-            var point:Point = new Point(anchor.x, anchor.y);
+
+            // The native renderer can move its icon at any time. Match its current
+            // row-local coordinates, including nested anchors.
+            var px:Number = anchor.x;
+            var py:Number = anchor.y;
             if (anchor.parent != container) {
-                point = container.globalToLocal(anchor.parent.localToGlobal(point));
+                var point:Point = container.globalToLocal(anchor.parent.localToGlobal(new Point(px, py)));
+                px = point.x;
+                py = point.y;
             }
-            if (!isFinite(point.x) || !isFinite(point.y)) {
-                if (text) text.visible = false;
-                return false;
+            if (!isFinite(px) || !isFinite(py)) {
+                hide(id);
+                return;
             }
-            text = ensure(id, container);
-            text.x = Math.round(point.x + (align == 0 ? -109 : 22) + offset);
-            text.y = Math.round(point.y);
-            text.htmlText = '<img src="img://gui/spottedstatus/styles/' + style + '/' + icon + '.png" width="' + (style == 2 ? 15 : 19) + '" height="' + (style == 2 ? 24 : 19) + '">';
-            text.visible = container.visible;
-            return true;
+
+            var text:TextField = ensure(id, container);
+            var targetX:Number = Math.round(px + (align == 0 ? -109 : 22) + offset);
+            var targetY:Number = Math.round(py);
+            if (text.x != targetX) text.x = targetX;
+            if (text.y != targetY) text.y = targetY;
+
+            // Unlike layout synchronization, the bitmap changes only when the
+            // actual spot state or style changes. Do not reload HTML each frame.
+            var iconKey:String = style + ":" + icon;
+            if (renderedIcons[id] !== iconKey) {
+                text.htmlText = '<img src="img://gui/spottedstatus/styles/' + style + '/' + icon + '.png" width="' + (style == 2 ? 15 : 19) + '" height="' + (style == 2 ? 24 : 19) + '">';
+                renderedIcons[id] = iconKey;
+            }
+            if (text.visible != container.visible) text.visible = container.visible;
         }
+
+        private function safeRedraw(id:int, list:*):void {
+            try {
+                redraw(id, list);
+            } catch (e:Error) {
+                hide(id);
+                if (!layoutWarningLogged) {
+                    layoutWarningLogged = true;
+                    trace("[SpotPanel] row layout: " + e.message + ", vehicleID=" + id);
+                }
+            }
+        }
+
+        private function refreshRows():void {
+            if (_spotDisposing || !active) return;
+            var list:* = getList();
+            for (var key:* in states) safeRedraw(int(key), list);
+        }
+
+        private function startSync():void {
+            if (_spotDisposing || !active || syncing) return;
+            syncing = true;
+            addEventListener(Event.ENTER_FRAME, onFrame);
+        }
+
+        private function stopSync():void {
+            if (!syncing) return;
+            syncing = false;
+            removeEventListener(Event.ENTER_FRAME, onFrame);
+        }
+
+        private function onFrame(event:Event):void {
+            // Independent SWF: cannot override the sealed stock row's draw()
+            // like XVM without patching battle.swf. Instead track live row layout
+            // in the display lifecycle, without depending on panel notifications.
+            refreshRows();
+        }
+
         public function as_setState(id:int, state:int):void {
             if (_spotDisposing || id <= 0) return;
             states[id] = state;
-            observePanel();
-            if (!redraw(id)) queueRefresh();
+            if (active) {
+                safeRedraw(id, getList());
+                startSync();
+            }
         }
+
         public function as_setSettings(styleValue:int, alignValue:int, xOffset:int, cb:Boolean):void {
             if (_spotDisposing) return;
             style = Math.max(0, Math.min(2, styleValue));
@@ -173,32 +187,31 @@ package com.dictor.spot.battle {
             colorblind = cb;
             as_refreshAll();
         }
+
         public function as_setVisibility(value:Boolean):void {
             if (_spotDisposing) return;
             active = value;
-            if (!active) cancelRefresh();
-            as_refreshAll();
-        }
-        private function refreshRows():Boolean {
-            observePanel();
-            var complete:Boolean = true;
-            for (var key:* in states) {
-                if (!redraw(int(key))) complete = false;
+            if (!active) {
+                stopSync();
+                for (var key:* in rows) hide(int(key));
+            } else {
+                as_refreshAll();
             }
-            return complete;
         }
+
         public function as_refreshAll():void {
-            if (_spotDisposing) return;
+            if (_spotDisposing || !active) return;
             refreshRows();
-            queueRefresh();
+            startSync();
         }
+
         public function as_clear():void {
-            cancelRefresh();
-            unobservePanel();
-            anchorWarningLogged = false;
+            stopSync();
+            layoutWarningLogged = false;
             var oldRows:Dictionary = rows;
             rows = new Dictionary();
             states = new Dictionary();
+            renderedIcons = new Dictionary();
             for each (var text:TextField in oldRows) {
                 try {
                     if (text && text.parent) text.parent.removeChild(text);
@@ -207,6 +220,7 @@ package com.dictor.spot.battle {
                 }
             }
         }
+
         override protected function onDispose():void {
             if (_spotDisposing) return;
             _spotDisposing = true;
