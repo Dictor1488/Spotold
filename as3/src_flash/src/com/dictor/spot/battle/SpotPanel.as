@@ -3,6 +3,7 @@ package com.dictor.spot.battle {
     import flash.display.DisplayObject;
     import flash.display.DisplayObjectContainer;
     import flash.events.Event;
+    import flash.geom.Point;
     import flash.text.TextField;
     import flash.utils.Dictionary;
     import net.wg.gui.battle.random.views.stats.components.playersPanel.events.PlayersPanelEvent;
@@ -11,6 +12,7 @@ package com.dictor.spot.battle {
     public class SpotPanel extends BattleDisplayable {
         private var states:Dictionary = new Dictionary();
         private var rows:Dictionary = new Dictionary();
+        private var pendingDiagnostics:Dictionary = new Dictionary();
         private var observedPanel:DisplayObject;
         private var layoutFrames:int = 0;
         private var icons:Array = ["missing", "detected", "undetected", ""];
@@ -48,6 +50,7 @@ package com.dictor.spot.battle {
         }
         private function onPanelLayout(event:Event):void {
             if (_spotDisposing || !active || event.target != observedPanel) return;
+            DebugUtils.LOG_WARNING("[INQ_SPOT_TRACE] panel_event " + event.type + " panelState=" + member(observedPanel, "state"));
             if (layoutFrames == 0) addEventListener(Event.ENTER_FRAME, onLayoutFrame);
             // Let the stock row apply its pending layout before reading its coordinates.
             layoutFrames = 2;
@@ -55,6 +58,7 @@ package com.dictor.spot.battle {
         private function onLayoutFrame(event:Event):void {
             if (--layoutFrames != 0) return;
             removeEventListener(Event.ENTER_FRAME, onLayoutFrame);
+            DebugUtils.LOG_WARNING("[INQ_SPOT_TRACE] layout_refresh panelState=" + member(observedPanel, "state"));
             as_refreshAll();
         }
         private function stopObservingLayout():void {
@@ -92,20 +96,45 @@ package com.dictor.spot.battle {
             }
             return text;
         }
+        private function markerSnapshot(text:TextField):String {
+            if (!text) return "none";
+            var globalPosition:Point = text.localToGlobal(new Point());
+            return "parent=" + (text.parent ? text.parent.name : "none") +
+                " local=" + text.x + "," + text.y + " global=" +
+                globalPosition.x + "," + globalPosition.y + " visible=" + text.visible;
+        }
+        private function traceAfterState(event:Event):void {
+            removeEventListener(Event.ENTER_FRAME, traceAfterState);
+            for (var id:* in pendingDiagnostics) {
+                var text:TextField = rows[id] as TextField;
+                var anchor:DisplayObject = text ? member(text.parent, "vehicleIcon") as DisplayObject : null;
+                DebugUtils.LOG_WARNING("[INQ_SPOT_TRACE] next_frame id=" + id +
+                    " state=" + states[id] + " marker={" + markerSnapshot(text) + "}" +
+                    " anchor=" + (anchor ? anchor.x + "," + anchor.y : "none"));
+            }
+            pendingDiagnostics = new Dictionary();
+        }
         private function redraw(id:int, refreshPosition:Boolean):void {
             var index:int = int(states[id]);
             var icon:String = index >= 1 && index <= 4 ? String(icons[index-1]) : "";
             if (index == 3 && colorblind) icon = "colorblind";
             var text:TextField = rows[id] as TextField;
+            var before:String = markerSnapshot(text);
+            var origin:String = refreshPosition ? "refresh" : "state";
             if (!active || icon == "") {
                 if (text) text.visible = false;
+                DebugUtils.LOG_WARNING("[INQ_SPOT_TRACE] " + origin + " id=" + id +
+                    " state=" + index + " result=hidden active=" + active + " before={" + before + "}");
                 return;
             }
             var item:DisplayObjectContainer = getItem(id) as DisplayObjectContainer;
             if (!item) {
                 if (text) text.visible = false;
+                DebugUtils.LOG_WARNING("[INQ_SPOT_TRACE] " + origin + " id=" + id +
+                    " state=" + index + " result=row_missing before={" + before + "}");
                 return;
             }
+            var sameRow:Boolean = text != null && text.parent == item;
             if (refreshPosition || !text || text.parent != item) {
                 text = ensure(id, item);
                 var anchor:DisplayObject = member(item, "vehicleIcon") as DisplayObject;
@@ -115,11 +144,23 @@ package com.dictor.spot.battle {
             }
             text.htmlText = '<img src="img://gui/spottedstatus/styles/' + style + '/' + icon + '.png" width="' + (style == 2 ? 15 : 19) + '" height="' + (style == 2 ? 24 : 19) + '">';
             text.visible = Boolean(member(item, "visible"));
+            var liveIcon:DisplayObject = member(item, "vehicleIcon") as DisplayObject;
+            var liveLabel:DisplayObject = member(item, "vehicleTF") as DisplayObject;
+            DebugUtils.LOG_WARNING("[INQ_SPOT_TRACE] " + origin + " id=" + id +
+                " state=" + index + " icon=" + icon + " sameRow=" + sameRow +
+                " wroteXY=" + (refreshPosition || !sameRow) +
+                " vehicleIcon=" + (liveIcon ? liveIcon.x + "," + liveIcon.y : "none") +
+                " vehicleTF=" + (liveLabel ? liveLabel.x + "," + liveLabel.y : "none") +
+                " before={" + before + "} after={" + markerSnapshot(text) + "}");
         }
         public function as_setState(id:int, state:int):void {
             if (_spotDisposing || id <= 0) return;
+            DebugUtils.LOG_WARNING("[INQ_SPOT_TRACE] state_received id=" + id +
+                " previous=" + states[id] + " next=" + state);
             states[id] = state;
             redraw(id, false);
+            pendingDiagnostics[id] = true;
+            addEventListener(Event.ENTER_FRAME, traceAfterState);
         }
         public function as_setSettings(styleValue:int, alignValue:int, xOffset:int, cb:Boolean):void {
             if (_spotDisposing) return;
@@ -141,6 +182,9 @@ package com.dictor.spot.battle {
         }
         public function as_clear():void {
             stopObservingLayout();
+            removeEventListener(Event.ENTER_FRAME, traceAfterState);
+            pendingDiagnostics = new Dictionary();
+            DebugUtils.LOG_WARNING("[INQ_SPOT_TRACE] clear");
             var oldRows:Dictionary = rows;
             rows = new Dictionary();
             states = new Dictionary();
