@@ -5,6 +5,7 @@ package com.dictor.spot.battle {
     import flash.events.Event;
     import flash.geom.Point;
     import flash.text.TextField;
+    import flash.text.TextLineMetrics;
     import flash.utils.Dictionary;
     import net.wg.gui.battle.random.views.stats.components.playersPanel.events.PlayersPanelEvent;
     import net.wg.gui.battle.random.views.stats.components.playersPanel.events.PlayersPanelSwitchEvent;
@@ -117,6 +118,23 @@ package com.dictor.spot.battle {
             }
             return text;
         }
+
+        private function keepClearOfNickname(item:DisplayObjectContainer, nameField:TextField,
+                                             markerX:Number, iconWidth:int):Number {
+            if (!nameField || !nameField.visible || !nameField.length || !item.contains(nameField))
+                return markerX;
+            var line:TextLineMetrics = nameField.getLineMetrics(0);
+            var start:Point = item.globalToLocal(nameField.localToGlobal(new Point(line.x, 0)));
+            var end:Point = item.globalToLocal(nameField.localToGlobal(new Point(line.x + line.width, 0)));
+            var nameLeft:Number = Math.min(start.x, end.x);
+            var nameRight:Number = Math.max(start.x, end.x);
+            // Leave room for the bitmap and the TextField's two-pixel inset.
+            var rightClearance:int = iconWidth + 4;
+            if (markerX < nameRight && markerX + rightClearance > nameLeft)
+                return Math.floor(nameLeft - rightClearance);
+            return markerX;
+        }
+
         private function redraw(id:int, list:*):void {
             var index:int = int(states[id]);
             var icon:String = index >= 1 && index <= 4 ? String(icons[index-1]) : "";
@@ -135,11 +153,14 @@ package com.dictor.spot.battle {
                 position = item.globalToLocal(anchor.parent.localToGlobal(position));
 
             text = ensure(id, item);
-            text.x = Math.round(position.x + (align == 0 ? -109 : 22) + offset);
+            var iconWidth:int = style == 2 ? 15 : 19;
+            var markerX:Number = Math.round(position.x + (align == 0 ? -109 : 22) + offset);
+            markerX = keepClearOfNickname(item, member(item, "playerNameCutTF") as TextField, markerX, iconWidth);
+            text.x = keepClearOfNickname(item, member(item, "playerNameFullTF") as TextField, markerX, iconWidth);
             text.y = Math.round(position.y);
             var iconKey:String = style + ":" + icon;
             if (renderedIcons[id] !== iconKey) {
-                text.htmlText = '<img src="img://gui/spottedstatus/styles/' + style + '/' + icon + '.png" width="' + (style == 2 ? 15 : 19) + '" height="' + (style == 2 ? 24 : 19) + '">';
+                text.htmlText = '<img src="img://gui/spottedstatus/styles/' + style + '/' + icon + '.png" width="' + iconWidth + '" height="' + (style == 2 ? 24 : 19) + '">';
                 renderedIcons[id] = iconKey;
             }
             text.visible = item.visible;
