@@ -91,7 +91,7 @@ package com.dictor.spot.battle {
             if (!item) item = member(holder, "listItem");
             return item as DisplayObjectContainer;
         }
-        private function ensure(id:int, item:DisplayObjectContainer):TextField {
+        private function ensure(id:int, item:DisplayObjectContainer, vehicleText:DisplayObject):TextField {
             var text:TextField = rows[id] as TextField;
             if (!text) {
                 text = new TextField();
@@ -103,18 +103,13 @@ package com.dictor.spot.battle {
                 text.multiline = false;
                 rows[id] = text;
             }
-            var vehicleText:DisplayObject = member(item, "vehicleTF") as DisplayObject;
-            if (vehicleText && vehicleText.parent == item) {
-                var vehicleIndex:int = item.getChildIndex(vehicleText);
-                if (text.parent != item) {
-                    item.addChildAt(text, vehicleIndex + 1);
-                } else {
-                    var currentIndex:int = item.getChildIndex(text);
-                    var targetIndex:int = currentIndex < vehicleIndex ? vehicleIndex : vehicleIndex + 1;
-                    if (currentIndex != targetIndex) item.setChildIndex(text, targetIndex);
-                }
-            } else if (text.parent != item) {
-                item.addChild(text);
+            var vehicleIndex:int = item.getChildIndex(vehicleText);
+            if (text.parent != item) {
+                item.addChildAt(text, vehicleIndex + 1);
+            } else {
+                var currentIndex:int = item.getChildIndex(text);
+                var targetIndex:int = currentIndex < vehicleIndex ? vehicleIndex : vehicleIndex + 1;
+                if (currentIndex != targetIndex) item.setChildIndex(text, targetIndex);
             }
             return text;
         }
@@ -135,24 +130,31 @@ package com.dictor.spot.battle {
             return markerX;
         }
 
-        private function redraw(id:int, list:*):void {
+        private function redraw(id:int, list:*):Boolean {
             var index:int = int(states[id]);
             var icon:String = index >= 1 && index <= 4 ? String(icons[index-1]) : "";
             if (index == 3 && colorblind) icon = "colorblind";
-            var item:DisplayObjectContainer = active && icon != "" ? getItem(list, id) : null;
             var text:TextField = rows[id] as TextField;
-            var anchor:DisplayObject = member(item, "vehicleIcon") as DisplayObject;
-            if (!anchor || !anchor.parent || !item.contains(anchor))
-                anchor = member(item, "vehicleTF") as DisplayObject;
-            if (!item || !anchor || !anchor.parent || !item.contains(anchor)) {
+            if (!active || icon == "") {
                 if (text) text.visible = false;
-                return;
+                return true;
+            }
+            var item:DisplayObjectContainer = getItem(list, id);
+            var anchor:DisplayObject = member(item, "vehicleIcon") as DisplayObject;
+            var vehicleText:DisplayObject = member(item, "vehicleTF") as DisplayObject;
+            if (!item || !item.stage || !anchor || !anchor.parent || !item.contains(anchor) ||
+                !vehicleText || vehicleText.parent != item) {
+                if (text) {
+                    text.visible = false;
+                    if (text.parent && text.parent != item) text.parent.removeChild(text);
+                }
+                return false;
             }
             var position:Point = new Point(anchor.x, anchor.y);
             if (anchor.parent != item)
                 position = item.globalToLocal(anchor.parent.localToGlobal(position));
 
-            text = ensure(id, item);
+            text = ensure(id, item, vehicleText);
             var iconWidth:int = style == 2 ? 15 : 19;
             var markerX:Number = Math.round(position.x + (align == 0 ? -109 : 22) + offset);
             markerX = keepClearOfNickname(item, member(item, "playerNameCutTF") as TextField, markerX, iconWidth);
@@ -164,11 +166,12 @@ package com.dictor.spot.battle {
                 renderedIcons[id] = iconKey;
             }
             text.visible = item.visible;
+            return true;
         }
         public function as_setState(id:int, state:int):void {
             if (_spotDisposing || id <= 0) return;
             states[id] = state;
-            redraw(id, getList());
+            if (!redraw(id, getList()) && refreshFrames == 0) queueLayoutRefresh();
         }
         public function as_setSettings(styleValue:int, alignValue:int, xOffset:int, cb:Boolean):void {
             if (_spotDisposing) return;
