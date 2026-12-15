@@ -2,14 +2,19 @@ package com.dictor.spot.battle {
     import com.dictor.hpe.injector.BattleDisplayable;
     import flash.display.DisplayObject;
     import flash.display.DisplayObjectContainer;
-    import flash.display.Sprite;
+    import flash.events.Event;
+    import flash.geom.Point;
     import flash.text.TextField;
-    import flash.text.TextFieldAutoSize;
     import flash.utils.Dictionary;
+    import net.wg.gui.battle.random.views.stats.components.playersPanel.events.PlayersPanelEvent;
+    import net.wg.gui.battle.random.views.stats.components.playersPanel.events.PlayersPanelSwitchEvent;
 
     public class SpotPanel extends BattleDisplayable {
         private var states:Dictionary = new Dictionary();
         private var rows:Dictionary = new Dictionary();
+        private var renderedIcons:Dictionary = new Dictionary();
+        private var observedPanel:DisplayObject;
+        private var refreshFrames:int = 0;
         private var icons:Array = ["missing", "detected", "undetected", ""];
         private var style:int = 1;
         private var offset:int = 0;
@@ -27,22 +32,65 @@ package com.dictor.spot.battle {
         }
         private function getHolder(list:*, id:int):* {
             if (!list) return null;
-            try { return list.getHolderByVehicleID(id); } catch (e:Error) {}
+            var holder:* = null;
+            try { holder = list.getHolderByVehicleID(id); } catch (e:Error) {}
+            if (holder) return holder;
             try { return list.getHolderByVehicleId(id); } catch (e2:Error) {}
             return null;
         }
-        private function getItem(id:int):* {
-            var page:* = battlePage;
-            var panel:* = member(page, "playersPanel");
-            if (!panel) panel = member(page, "epicRandomPlayersPanel");
-            if (!panel) return null;
-            var holder:* = getHolder(member(panel, "listRight"), id);
-            if (!holder) return null;
-            try { return holder.getListItem(); } catch (e:Error) {}
-            var item:* = member(holder, "_listItem");
-            return item ? item : member(holder, "listItem");
+
+        private function observePanel(panel:DisplayObject):void {
+            if (panel == observedPanel) return;
+            if (observedPanel) {
+                observedPanel.removeEventListener(PlayersPanelSwitchEvent.STATE_REQUESTED, onPanelLayout);
+                observedPanel.removeEventListener(PlayersPanelEvent.ON_ITEMS_COUNT_CHANGE, onPanelLayout);
+            }
+            observedPanel = panel;
+            if (observedPanel) {
+                observedPanel.addEventListener(PlayersPanelSwitchEvent.STATE_REQUESTED, onPanelLayout);
+                observedPanel.addEventListener(PlayersPanelEvent.ON_ITEMS_COUNT_CHANGE, onPanelLayout);
+            }
         }
-        private function ensure(id:int, item:*):TextField {
+
+        private function onPanelLayout(event:Event):void {
+            if (event.target == observedPanel) queueLayoutRefresh();
+        }
+
+        private function queueLayoutRefresh():void {
+            if (_spotDisposing || !active) return;
+            if (refreshFrames == 0) addEventListener(Event.ENTER_FRAME, onLayoutFrame);
+            // Allow the stock renderers to redraw after the panel applies its mode.
+            refreshFrames = 2;
+        }
+
+        private function onLayoutFrame(event:Event):void {
+            if (--refreshFrames != 0) return;
+            removeEventListener(Event.ENTER_FRAME, onLayoutFrame);
+            as_refreshAll();
+        }
+
+        private function cancelLayoutRefresh():void {
+            removeEventListener(Event.ENTER_FRAME, onLayoutFrame);
+            refreshFrames = 0;
+        }
+
+        private function getList():* {
+            var panel:DisplayObject = member(battlePage, "playersPanel") as DisplayObject;
+            if (!panel) panel = member(battlePage, "epicRandomPlayersPanel") as DisplayObject;
+            observePanel(active ? panel : null);
+            return member(panel, "listRight");
+        }
+
+        private function getItem(list:*, id:int):DisplayObjectContainer {
+            var holder:* = getHolder(list, id);
+            if (!holder) return null;
+            var item:* = null;
+            try { item = holder.getListItem(); } catch (e:Error) {}
+            if (!item) item = member(holder, "_listItem");
+            if (!item) item = member(holder, "listItem");
+            return item as DisplayObjectContainer;
+        }
+        private function ensure(id:int, item:DisplayObjectContainer):TextField {
             var text:TextField = rows[id] as TextField;
             if (!text) {
                 text = new TextField();
@@ -54,39 +102,52 @@ package com.dictor.spot.battle {
                 text.multiline = false;
                 rows[id] = text;
             }
-            if (item is DisplayObjectContainer && text.parent != item) {
-                if (text.parent) text.parent.removeChild(text);
-                DisplayObjectContainer(item).addChild(text);
+            var vehicleText:DisplayObject = member(item, "vehicleTF") as DisplayObject;
+            if (vehicleText && vehicleText.parent == item) {
+                var vehicleIndex:int = item.getChildIndex(vehicleText);
+                if (text.parent != item) {
+                    item.addChildAt(text, vehicleIndex + 1);
+                } else {
+                    var currentIndex:int = item.getChildIndex(text);
+                    var targetIndex:int = currentIndex < vehicleIndex ? vehicleIndex : vehicleIndex + 1;
+                    if (currentIndex != targetIndex) item.setChildIndex(text, targetIndex);
+                }
+            } else if (text.parent != item) {
+                item.addChild(text);
             }
             return text;
         }
-        private function redraw(id:int):void {
-            var state:* = states[id];
-            var item:* = getItem(id);
+        private function redraw(id:int, list:*):void {
+            var index:int = int(states[id]);
+            var icon:String = index >= 1 && index <= 4 ? String(icons[index-1]) : "";
+            if (index == 3 && colorblind) icon = "colorblind";
+            var item:DisplayObjectContainer = active && icon != "" ? getItem(list, id) : null;
             var text:TextField = rows[id] as TextField;
-            if (!item || state == null || !active) {
+            var anchor:DisplayObject = member(item, "vehicleIcon") as DisplayObject;
+            if (!anchor || !anchor.parent || !item.contains(anchor))
+                anchor = member(item, "vehicleTF") as DisplayObject;
+            if (!item || !anchor || !anchor.parent || !item.contains(anchor)) {
                 if (text) text.visible = false;
                 return;
             }
+            var position:Point = new Point(anchor.x, anchor.y);
+            if (anchor.parent != item)
+                position = item.globalToLocal(anchor.parent.localToGlobal(position));
+
             text = ensure(id, item);
-            var index:int = int(state);
-            var icon:String = index >= 1 && index <= 4 ? String(icons[index-1]) : "";
-            if (index == 3 && colorblind) icon = "colorblind";
-            if (index == 4 || icon == "") {
-                text.visible = false;
-                return;
+            text.x = Math.round(position.x + (align == 0 ? -109 : 22) + offset);
+            text.y = Math.round(position.y);
+            var iconKey:String = style + ":" + icon;
+            if (renderedIcons[id] !== iconKey) {
+                text.htmlText = '<img src="img://gui/spottedstatus/styles/' + style + '/' + icon + '.png" width="' + (style == 2 ? 15 : 19) + '" height="' + (style == 2 ? 24 : 19) + '">';
+                renderedIcons[id] = iconKey;
             }
-            var anchor:DisplayObject = member(item, "vehicleIcon") as DisplayObject;
-            if (!anchor) anchor = member(item, "vehicleTF") as DisplayObject;
-            text.x = Math.round(anchor ? anchor.x + (align == 0 ? -109 : 22) + offset : offset);
-            text.y = Math.round(anchor ? anchor.y : 0);
-            text.htmlText = '<img src="img://gui/spottedstatus/styles/' + style + '/' + icon + '.png" width="' + (style == 2 ? 15 : 19) + '" height="' + (style == 2 ? 24 : 19) + '">';
-            text.visible = Boolean(member(item, "visible"));
+            text.visible = item.visible;
         }
         public function as_setState(id:int, state:int):void {
             if (_spotDisposing || id <= 0) return;
             states[id] = state;
-            redraw(id);
+            redraw(id, getList());
         }
         public function as_setSettings(styleValue:int, alignValue:int, xOffset:int, cb:Boolean):void {
             if (_spotDisposing) return;
@@ -99,16 +160,21 @@ package com.dictor.spot.battle {
         public function as_setVisibility(value:Boolean):void {
             if (_spotDisposing) return;
             active = value;
+            if (!active) cancelLayoutRefresh();
             as_refreshAll();
         }
         public function as_refreshAll():void {
             if (_spotDisposing) return;
-            for (var key:* in states) redraw(int(key));
+            var list:* = getList();
+            for (var key:* in states) redraw(int(key), list);
         }
         public function as_clear():void {
+            cancelLayoutRefresh();
+            observePanel(null);
             var oldRows:Dictionary = rows;
             rows = new Dictionary();
             states = new Dictionary();
+            renderedIcons = new Dictionary();
             for each (var text:TextField in oldRows) {
                 try {
                     if (text && text.parent) text.parent.removeChild(text);
